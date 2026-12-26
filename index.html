@@ -1,0 +1,936 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Kangaroo Run 🦘</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    background: radial-gradient(circle at 50% 0%, #fdf6e6 0%, #f0e2c8 55%, #e6d3b3 100%);
+    color: #5b3a1e;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    min-height: 100vh;
+  }
+  .game { width: min(980px, 100%); }
+  header h1 {
+    font-size: clamp(24px, 4vw, 36px);
+    margin: 0 0 4px;
+    letter-spacing: -0.5px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  header p { margin: 0 0 14px; color: #7d6142; font-size: 15px; }
+  .stage {
+    position: relative;
+    border-radius: 18px;
+    overflow: hidden;
+    box-shadow: 0 24px 60px rgba(91, 58, 30, 0.22), 0 1px 0 rgba(255, 255, 255, 0.8) inset;
+    border: 1px solid rgba(91, 58, 30, 0.15);
+    background: #f7f3e8;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    aspect-ratio: 3 / 1;
+    touch-action: none;
+    cursor: pointer;
+  }
+  .controls {
+    display: flex;
+    gap: 12px;
+    margin-top: 16px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  button {
+    font: inherit;
+    font-weight: 700;
+    border: 0;
+    border-radius: 12px;
+    padding: 12px 24px;
+    cursor: pointer;
+    background: #c8743a;
+    color: #fff7ea;
+    box-shadow: 0 4px 0 #9c5526;
+    transition: transform 0.05s, box-shadow 0.05s;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+  }
+  button:active { transform: translateY(3px); box-shadow: 0 1px 0 #9c5526; }
+  button.ghost {
+    background: #fff7e8;
+    color: #7a4a22;
+    box-shadow: 0 4px 0 #dcc29e;
+  }
+  button.ghost:active { box-shadow: 0 1px 0 #dcc29e; }
+  .hint {
+    margin-left: auto;
+    color: #8a6a45;
+    font-size: 13px;
+    line-height: 1.5;
+    text-align: right;
+  }
+  .hint kbd {
+    font-family: ui-monospace, Consolas, monospace;
+    background: #fff7e8;
+    border: 1px solid #e0cbaa;
+    border-bottom-width: 2px;
+    border-radius: 5px;
+    padding: 1px 6px;
+    font-size: 12px;
+  }
+  @media (max-width: 640px) {
+    body { padding: 12px; }
+    .hint { margin-left: 0; text-align: left; width: 100%; }
+    button { padding: 14px 22px; flex: 1; }
+  }
+</style>
+</head>
+<body>
+<div class="game">
+  <header>
+    <h1>🦘 Kangaroo Run</h1>
+    <p>An endless hopper inspired by the Chrome dino — jump the cacti, duck the cockatoos, chase your best score.</p>
+  </header>
+
+  <div class="stage">
+    <canvas id="game" aria-label="Kangaroo Run game"></canvas>
+  </div>
+
+  <div class="controls">
+    <button id="btnJump" type="button" tabindex="-1">JUMP ⬆</button>
+    <button id="btnDuck" type="button" tabindex="-1">DUCK ⬇</button>
+    <button id="btnSound" class="ghost" type="button" tabindex="-1">🔊 Sound: On</button>
+    <div class="hint">
+      <kbd>Space</kbd> / <kbd>↑</kbd> jump (hold = higher) · <kbd>↓</kbd> duck &amp; fast-fall<br>
+      <kbd>P</kbd> pause · <kbd>R</kbd> restart · <kbd>M</kbd> mute
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  // ---------------------------------------------------------------- setup
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W = 900, H = 300;
+  const GROUND_Y = 238;
+  const KX = 110;
+
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(W * dpr);
+  canvas.height = Math.round(H * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  // ---------------------------------------------------------------- tuning
+  const START_SPEED = 340;
+  const MAX_SPEED = 780;
+  const ACCEL = 7.5;
+  const JUMP_V = 740;
+  const GRAVITY = 2700;
+  const HOLD_GRAVITY_FACTOR = 0.70;
+  const FAST_FALL_FACTOR = 2.4;
+  const DAY_SEGMENT = 700;      // points per day/night phase
+  const HS_KEY = 'kangaroo-run-highscore';
+
+  // ---------------------------------------------------------------- helpers
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const pad = (n, len) => String(Math.max(0, Math.floor(n))).padStart(len, '0');
+  const lerpRGB = (a, b, t) => [
+    Math.round(a[0] + (b[0] - a[0]) * t),
+    Math.round(a[1] + (b[1] - a[1]) * t),
+    Math.round(a[2] + (b[2] - a[2]) * t)
+  ];
+  const rgb = (c, a) => a === undefined
+    ? `rgb(${c[0]},${c[1]},${c[2]})`
+    : `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+
+  const DAY = {
+    skyTop: [251, 247, 236], skyBot: [246, 238, 221],
+    ink: [86, 77, 64], cloud: [228, 220, 202],
+    cactus: [93, 146, 78], cactusDark: [63, 111, 56], cactusLine: [43, 82, 44],
+    dust: [168, 146, 116]
+  };
+  const NIGHT = {
+    skyTop: [16, 22, 44], skyBot: [28, 36, 64],
+    ink: [233, 228, 214], cloud: [58, 68, 98],
+    cactus: [70, 112, 84], cactusDark: [48, 84, 68], cactusLine: [26, 52, 48],
+    dust: [120, 122, 130]
+  };
+
+  // ---------------------------------------------------------------- audio
+  let actx = null;
+  let muted = false;
+
+  function audioUnlock() {
+    try {
+      if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+      if (actx.state === 'suspended') actx.resume();
+    } catch (err) { /* audio unavailable */ }
+  }
+
+  function beep(freq, dur, type = 'square', vol = 0.035, slideTo = null, delay = 0) {
+    if (!actx || muted) return;
+    const t0 = actx.currentTime + delay;
+    const osc = actx.createOscillator();
+    const gain = actx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, t0);
+    if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t0 + dur);
+    gain.gain.setValueAtTime(vol, t0);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(gain).connect(actx.destination);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.03);
+  }
+
+  // ---------------------------------------------------------------- state
+  let state = 'ready';          // ready | running | paused | over
+  let speed = START_SPEED;
+  let distance = 0;
+  let score = 0;
+  let high = 0;
+  try { high = parseInt(localStorage.getItem(HS_KEY) || '0', 10) || 0; } catch (err) { high = 0; }
+  let newBest = false;
+  let lastMilestone = 0;
+  let flashTimer = 0;
+  let groundOffset = 0;
+  let nextSpawn = 0.85;
+  let nightBlend = 0;
+  let overCooldown = 0;
+  let idleT = 0;
+  let time = 0;
+  let lastKind = '';
+  let jumpHeld = false;
+  let duckInput = false;
+
+  let k = { y: 0, vy: 0, grounded: true, duck: false, phase: 0 };
+  let obstacles = [];
+  let particles = [];
+
+  // precomputed scenery
+  const clouds = [];
+  for (let i = 0; i < 5; i++) {
+    clouds.push({ x: rand(0, W), y: rand(28, 112), s: rand(0.7, 1.35) });
+  }
+  const stars = [];
+  for (let i = 0; i < 46; i++) {
+    stars.push({ x: rand(0, W), y: rand(8, 140), r: rand(0.7, 1.8), seed: rand(0, 6.28), sp: rand(1.2, 3.2) });
+  }
+  const marks = [];
+  for (let i = 0; i < 44; i++) {
+    marks.push({ x: rand(0, 1200), y: rand(6, 26), len: rand(4, 16), dot: Math.random() < 0.4 });
+  }
+  const MARK_PERIOD = 1200;
+
+  // ---------------------------------------------------------------- drawing primitives
+  function ell(x, y, rx, ry, rot, fill) {
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx, ry, rot || 0, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
+
+  function rr(x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+  }
+
+  // ---------------------------------------------------------------- kangaroo
+  function drawKangaroo(px, py, ko) {
+    const air = !ko.grounded;
+    const duck = ko.duck && ko.grounded;
+    const phase = ko.phase;
+
+    ctx.save();
+    ctx.translate(px, py);
+    if (duck) {
+      ctx.translate(8, 0);
+      ctx.scale(0.84 * 1.12, 0.84 * 0.56);
+    } else {
+      const bob = air ? 0 : -Math.abs(Math.sin(phase)) * 1.5;
+      ctx.translate(0, bob);
+      ctx.scale(0.84, 0.84);
+    }
+
+    const BODY = '#c8743a';
+    const BODY_DARK = '#aa5a2b';
+    const BELLY = '#f3c893';
+    const TAIL = '#b4642e';
+    const INNER_EAR = '#e9a384';
+    const DARK = '#4a2c14';
+
+    // tail
+    const tw = Math.sin(phase * 0.9) * 3 + (air ? -8 : 0);
+    ctx.beginPath();
+    ctx.moveTo(-10, -54);
+    ctx.quadraticCurveTo(-42, -52, -64, -36 + tw);
+    ctx.quadraticCurveTo(-63, -24 + tw, -46, -25 + tw);
+    ctx.quadraticCurveTo(-28, -28, -8, -26);
+    ctx.closePath();
+    ctx.fillStyle = TAIL;
+    ctx.fill();
+
+    // leg helper
+    function leg(hipX, hipY, fx, fy, ang, color) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 11;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(hipX, hipY);
+      ctx.lineTo(fx, fy);
+      ctx.stroke();
+      ell(fx, fy, 21, 7.2, ang, color);
+    }
+
+    let farFoot, nearFoot;
+    if (air) {
+      farFoot = { x: -10, y: -18, a: 0.75 };
+      nearFoot = { x: 4, y: -15, a: 0.55 };
+    } else if (duck) {
+      farFoot = { x: -10, y: -6, a: -0.12 };
+      nearFoot = { x: 8, y: -6, a: 0.05 };
+    } else {
+      const sf = Math.sin(phase + Math.PI), cf = Math.cos(phase + Math.PI);
+      const sn = Math.sin(phase), cn = Math.cos(phase);
+      farFoot = { x: -2 + cf * 17, y: -6 - Math.max(0, sf) * 11, a: sf * 0.32 };
+      nearFoot = { x: -2 + cn * 17, y: -6 - Math.max(0, sn) * 11, a: sn * 0.32 };
+    }
+
+    // far leg (behind body)
+    leg(-4, -28, farFoot.x, farFoot.y, farFoot.a, BODY_DARK);
+
+    // torso, haunch, belly
+    ell(-2, -47, 24, 30, 0.22, BODY);
+    ell(-3, -31, 19, 20, 0.12, BODY);
+    ell(9, -46, 10, 19, 0.28, BELLY);
+
+    // near leg (in front of body)
+    leg(0, -30, nearFoot.x, nearFoot.y, nearFoot.a, BODY);
+
+    // arm
+    const swing = air ? -10 : Math.sin(phase) * 2.5;
+    const pawX = 26, pawY = -50 + swing;
+    ctx.strokeStyle = BODY;
+    ctx.lineWidth = 8;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(15, -58);
+    ctx.lineTo(pawX, pawY);
+    ctx.stroke();
+    ell(pawX + 1, pawY + 1, 5.5, 3.8, 0.4, BODY_DARK);
+
+    // ears
+    const tilt = air ? -0.16 : 0;
+    ell(13, -90, 4.5, 10.5, -0.32 + tilt, BODY_DARK);
+    ell(13, -89, 2.1, 6.5, -0.32 + tilt, INNER_EAR);
+    ell(21, -93, 4.8, 11.5, 0.02 + tilt, BODY);
+    ell(21, -92, 2.2, 7, 0.02 + tilt, INNER_EAR);
+
+    // head + snout
+    ell(19, -78, 13, 12, -0.06, BODY);
+    ell(31, -73, 11, 8, 0.12, BODY);
+    ell(36, -71.5, 6, 5, 0.12, BELLY);
+    ell(40.5, -74.5, 3, 2.6, 0, DARK);     // nose
+
+    // eye
+    ctx.beginPath();
+    ctx.arc(24.5, -80.5, 2.6, 0, Math.PI * 2);
+    ctx.fillStyle = DARK;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(25.3, -81.4, 0.9, 0, Math.PI * 2);
+    ctx.fillStyle = '#fff7ea';
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------------- obstacles
+  function drawCactus(o, fill, dark, line) {
+    const cx = o.variant === 'small' ? o.x + 9
+             : o.variant === 'tall' ? o.x + 23
+             : o.x + 19;
+    const base = GROUND_Y;
+    const h = o.h;
+
+    ctx.lineWidth = 2.5;
+    ctx.fillStyle = fill;
+    ctx.strokeStyle = line;
+    ctx.lineJoin = 'round';
+
+    const part = (x, y, w, hh, r) => {
+      rr(x, y, w, hh, r);
+      ctx.fill();
+      ctx.stroke();
+    };
+
+    if (o.variant === 'cluster') {
+      part(cx - 19, base - 40, 15, 40, 7.5);
+      part(cx - 2, base - 56, 18, 56, 9);
+      ctx.strokeStyle = dark;
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(cx + 7, base - 48); ctx.lineTo(cx + 7, base - 8); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx - 11.5, base - 33); ctx.lineTo(cx - 11.5, base - 8); ctx.stroke();
+    } else if (o.variant === 'small') {
+      part(cx - 9, base - h, 18, h, 9);
+      part(cx + 4, base - h * 0.62, 14, 8, 4);
+      part(cx + 10, base - h * 0.62 - 13, 9, 21, 4.5);
+      ctx.strokeStyle = dark;
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(cx - 2.5, base - h + 10); ctx.lineTo(cx - 2.5, base - 8); ctx.stroke();
+    } else {
+      part(cx - 10, base - h, 20, h, 10);
+      part(cx - 23, base - h * 0.5, 15, 8.5, 4);
+      part(cx - 23, base - h * 0.5 - 16, 9, 22, 4.5);
+      part(cx + 8, base - h * 0.34, 15, 8.5, 4);
+      part(cx + 14, base - h * 0.34 - 13, 9, 21, 4.5);
+      ctx.strokeStyle = dark;
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(cx - 2, base - h + 11); ctx.lineTo(cx - 2, base - 9); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx + 4, base - h * 0.55); ctx.lineTo(cx + 4, base - 12); ctx.stroke();
+    }
+  }
+
+  function drawBird(o) {
+    const bx = o.x + 20;
+    const cy = o.cy;
+    const flap = Math.sin(time * 15 + o.phase);
+
+    const body = '#f5f2e8';
+    const wing = '#ddd6c2';
+    const crest = '#f2c14e';
+    const dark = '#3a332b';
+
+    // tail
+    ell(bx - 17, cy + 1, 9, 4, 0.12, body);
+    // body
+    ell(bx, cy, 16, 9, -0.05, body);
+
+    // wing (flaps above/below)
+    ell(bx - 2, cy - 7 * flap, 15, 5.2, -0.55 * flap, wing);
+
+    // head
+    ell(bx + 13, cy - 2, 8, 6.5, 0, body);
+    // crest feathers
+    ctx.fillStyle = crest;
+    ctx.beginPath();
+    ctx.moveTo(bx + 10, cy - 7);
+    ctx.lineTo(bx + 8, cy - 16);
+    ctx.lineTo(bx + 14, cy - 8.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(bx + 13, cy - 8);
+    ctx.lineTo(bx + 15, cy - 17);
+    ctx.lineTo(bx + 18, cy - 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(bx + 17, cy - 7);
+    ctx.lineTo(bx + 21, cy - 13);
+    ctx.lineTo(bx + 21, cy - 5);
+    ctx.closePath();
+    ctx.fill();
+
+    // beak
+    ctx.fillStyle = dark;
+    ctx.beginPath();
+    ctx.moveTo(bx + 20, cy - 3);
+    ctx.lineTo(bx + 28, cy - 1);
+    ctx.lineTo(bx + 20, cy + 1.5);
+    ctx.closePath();
+    ctx.fill();
+
+    // eye
+    ctx.beginPath();
+    ctx.arc(bx + 15.5, cy - 3.5, 1.6, 0, Math.PI * 2);
+    ctx.fillStyle = dark;
+    ctx.fill();
+  }
+
+  // ---------------------------------------------------------------- particles
+  function spawnDust(n, x) {
+    for (let i = 0; i < n; i++) {
+      particles.push({
+        x: x + rand(-10, 10),
+        y: GROUND_Y - 2,
+        vx: rand(-40, 30),
+        vy: rand(-80, -15),
+        life: rand(0.22, 0.45),
+        max: 0.45,
+        r: rand(1.5, 3.4)
+      });
+    }
+  }
+
+  function updateParticles(dt) {
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += (p.vx - (state === 'running' ? speed * 0.25 : 0)) * dt;
+      p.y += p.vy * dt;
+      p.vy += 320 * dt;
+      p.life -= dt;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+  }
+
+  // ---------------------------------------------------------------- clouds
+  function updateClouds(dt, worldSpeed) {
+    for (const c of clouds) {
+      c.x -= (worldSpeed * 0.22 + 5) * dt;
+      if (c.x < -130) {
+        c.x = W + rand(20, 160);
+        c.y = rand(28, 112);
+        c.s = rand(0.7, 1.35);
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- game flow
+  function startGame() {
+    state = 'running';
+    speed = START_SPEED;
+    distance = 0;
+    score = 0;
+    newBest = false;
+    lastMilestone = 0;
+    flashTimer = 0;
+    groundOffset = 0;
+    nextSpawn = 0.85;
+    nightBlend = 0;
+    overCooldown = 0;
+    lastKind = '';
+    jumpHeld = false;
+    duckInput = false;
+    k = { y: 0, vy: 0, grounded: true, duck: false, phase: 0 };
+    obstacles = [];
+    particles = [];
+    beep(620, 0.07, 'square', 0.035);
+    beep(930, 0.08, 'square', 0.035, null, 0.08);
+  }
+
+  function gameOver() {
+    state = 'over';
+    overCooldown = 0.45;
+    if (score > high) {
+      high = score;
+      newBest = score > 0;
+      try { localStorage.setItem(HS_KEY, String(high)); } catch (err) { /* ignore */ }
+    }
+    beep(400, 0.5, 'sawtooth', 0.05, 110);
+    spawnDust(8, KX);
+  }
+
+  function togglePause() {
+    if (state === 'running') state = 'paused';
+    else if (state === 'paused') state = 'running';
+  }
+
+  function pressJump() {
+    audioUnlock();
+    if (state === 'ready') { startGame(); return; }
+    if (state === 'over') { if (overCooldown <= 0) startGame(); return; }
+    if (state === 'paused') { state = 'running'; return; }
+
+    if (duckInput) return;
+    jumpHeld = true;
+    if (k.grounded) {
+      k.grounded = false;
+      k.duck = false;
+      k.vy = JUMP_V;
+      k.y = 0.01;
+      beep(470, 0.09, 'square', 0.033, 720);
+      spawnDust(4, KX - 6);
+    }
+  }
+
+  function releaseJump() {
+    jumpHeld = false;
+  }
+
+  // ---------------------------------------------------------------- spawning
+  function spawnObstacle() {
+    const useBird = score >= 120 && lastKind !== 'bird' && Math.random() < 0.24;
+    if (useBird) {
+      const highBird = Math.random() < 0.5;
+      const cy = GROUND_Y - (highBird ? 92 : 58);
+      obstacles.push({
+        kind: 'bird', x: W + 30, w: 40, h: 24, cy, phase: rand(0, 6.28)
+      });
+      lastKind = 'bird';
+      return;
+    }
+
+    const r = Math.random();
+    const easy = score < 80;
+    let variant;
+    if (r < 0.42) variant = 'small';
+    else if (r < 0.78) variant = easy ? 'small' : 'tall';
+    else variant = easy ? 'small' : 'cluster';
+
+    let h, w;
+    if (variant === 'small') { h = rand(38, 46); w = 30; }
+    else if (variant === 'tall') { h = rand(60, 72); w = 46; }
+    else { h = 56; w = 36; }
+
+    obstacles.push({ kind: 'cactus', variant, x: W + 30, w, h });
+    lastKind = 'cactus';
+  }
+
+  // ---------------------------------------------------------------- hitboxes
+  function kangarooBox() {
+    if (k.grounded && k.duck) {
+      return { x: KX - 20, y: GROUND_Y - 40, w: 62, h: 40 };
+    }
+    return { x: KX - 18, y: GROUND_Y - k.y - 84, w: 52, h: 84 };
+  }
+
+  function obstacleBox(o) {
+    if (o.kind === 'bird') {
+      return { x: o.x + 6, y: o.cy - 8, w: 28, h: 16 };
+    }
+    return { x: o.x + 5, y: GROUND_Y - o.h + 3, w: o.w - 10, h: o.h - 3 };
+  }
+
+  function intersects(a, b) {
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+
+  // ---------------------------------------------------------------- update
+  function update(dt) {
+    time += dt;
+
+    if (state === 'paused') return;
+
+    if (state === 'ready') {
+      idleT += dt;
+      k.phase += dt * 6;
+      updateClouds(dt, 45);
+      return;
+    }
+
+    if (state === 'over') {
+      overCooldown = Math.max(0, overCooldown - dt);
+      flashTimer = Math.max(0, flashTimer - dt);
+      updateParticles(dt);
+      updateClouds(dt, 20);
+      return;
+    }
+
+    // ---- running
+    flashTimer = Math.max(0, flashTimer - dt);
+    updateParticles(dt);
+
+    speed = Math.min(MAX_SPEED, speed + ACCEL * dt);
+    const f = (speed - START_SPEED) / (MAX_SPEED - START_SPEED);
+
+    distance += speed * dt;
+    groundOffset += speed * dt;
+    score = Math.floor(distance / 12);
+
+    // milestones
+    const m = Math.floor(score / 100);
+    if (m > lastMilestone) {
+      lastMilestone = m;
+      flashTimer = 0.7;
+      beep(880, 0.07, 'square', 0.035);
+      beep(1320, 0.09, 'square', 0.035, null, 0.09);
+    }
+
+    // day / night
+    const targetNight = (Math.floor(score / DAY_SEGMENT) % 2 === 1) ? 1 : 0;
+    if (nightBlend < targetNight) nightBlend = Math.min(targetNight, nightBlend + dt / 1.6);
+    else if (nightBlend > targetNight) nightBlend = Math.max(targetNight, nightBlend - dt / 1.6);
+
+    updateClouds(dt, speed);
+
+    // kangaroo physics
+    k.duck = duckInput && k.grounded;
+    if (k.grounded) {
+      if (duckInput) k.phase += dt * 4;
+      else k.phase += dt * (speed / 28);
+    } else {
+      k.phase += dt * 6;
+      let g = GRAVITY;
+      if (duckInput) g *= FAST_FALL_FACTOR;
+      else if (jumpHeld && k.vy > 0) g *= HOLD_GRAVITY_FACTOR;
+      k.vy -= g * dt;
+      k.y += k.vy * dt;
+      if (k.y <= 0) {
+        k.y = 0;
+        k.vy = 0;
+        k.grounded = true;
+        spawnDust(5, KX - 4);
+      }
+    }
+
+    // spawn obstacles
+    nextSpawn -= dt;
+    if (nextSpawn <= 0) {
+      spawnObstacle();
+      nextSpawn = rand(1.35, 1.95) - f * 0.45;
+    }
+
+    // move obstacles & collide
+    const kb = kangarooBox();
+    for (let i = obstacles.length - 1; i >= 0; i--) {
+      const o = obstacles[i];
+      o.x -= speed * dt;
+      if (intersects(kb, obstacleBox(o))) {
+        gameOver();
+        break;
+      }
+      if (o.x + o.w < -40) obstacles.splice(i, 1);
+    }
+  }
+
+  // ---------------------------------------------------------------- rendering
+  function drawCloud(c) {
+    ctx.beginPath();
+    ctx.ellipse(c.x, c.y, 22 * c.s, 12 * c.s, 0, 0, Math.PI * 2);
+    ctx.ellipse(c.x + 26 * c.s, c.y - 8 * c.s, 20 * c.s, 15 * c.s, 0, 0, Math.PI * 2);
+    ctx.ellipse(c.x + 52 * c.s, c.y - 2 * c.s, 24 * c.s, 13 * c.s, 0, 0, Math.PI * 2);
+    ctx.ellipse(c.x + 30 * c.s, c.y + 4 * c.s, 34 * c.s, 10 * c.s, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  function render() {
+    // palette
+    const skyTop = lerpRGB(DAY.skyTop, NIGHT.skyTop, nightBlend);
+    const skyBot = lerpRGB(DAY.skyBot, NIGHT.skyBot, nightBlend);
+    const ink = lerpRGB(DAY.ink, NIGHT.ink, nightBlend);
+    const cloudC = lerpRGB(DAY.cloud, NIGHT.cloud, nightBlend);
+    const cactusFill = lerpRGB(DAY.cactus, NIGHT.cactus, nightBlend);
+    const cactusDark = lerpRGB(DAY.cactusDark, NIGHT.cactusDark, nightBlend);
+    const cactusLine = lerpRGB(DAY.cactusLine, NIGHT.cactusLine, nightBlend);
+    const dustC = lerpRGB(DAY.dust, NIGHT.dust, nightBlend);
+    const isDark = nightBlend > 0.5;
+
+    const skyGrad = ctx.createLinearGradient(0, 0, 0, H);
+    skyGrad.addColorStop(0, rgb(skyTop));
+    skyGrad.addColorStop(1, rgb(skyBot));
+
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(0, 0, W, H);
+
+    // stars
+    if (nightBlend > 0.02) {
+      for (const s of stars) {
+        const a = nightBlend * (0.55 + 0.45 * Math.sin(time * s.sp + s.seed));
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(255,244,214,${Math.max(0, a).toFixed(3)})`;
+        ctx.fill();
+      }
+      // crescent moon
+      ctx.save();
+      ctx.globalAlpha = nightBlend;
+      ctx.beginPath();
+      ctx.arc(768, 58, 20, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgb(248,238,205)';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(776, 52, 18, 0, Math.PI * 2);
+      ctx.fillStyle = rgb(skyTop);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // clouds
+    ctx.save();
+    ctx.globalAlpha = 0.9 - nightBlend * 0.25;
+    ctx.fillStyle = rgb(cloudC);
+    for (const c of clouds) drawCloud(c);
+    ctx.restore();
+
+    // ground line
+    ctx.strokeStyle = rgb(ink);
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, GROUND_Y + 0.5);
+    ctx.lineTo(W, GROUND_Y + 0.5);
+    ctx.stroke();
+
+    // ground marks
+    const off = groundOffset % MARK_PERIOD;
+    ctx.strokeStyle = rgb(ink, 0.35);
+    ctx.fillStyle = rgb(ink, 0.35);
+    ctx.lineWidth = 2;
+    for (const m of marks) {
+      let x = m.x - off;
+      if (x < -20) x += MARK_PERIOD;
+      if (x > W + 20) continue;
+      if (m.dot) {
+        ctx.beginPath();
+        ctx.arc(x, GROUND_Y + m.y, 1.4, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(x, GROUND_Y + m.y);
+        ctx.lineTo(x + m.len, GROUND_Y + m.y);
+        ctx.stroke();
+      }
+    }
+
+    // dust particles
+    for (const p of particles) {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+      ctx.fillStyle = rgb(dustC, clamp(p.life / p.max, 0, 1) * 0.55);
+      ctx.fill();
+    }
+
+    // obstacles
+    for (const o of obstacles) {
+      if (o.kind === 'cactus') drawCactus(o, rgb(cactusFill), rgb(cactusDark), rgb(cactusLine));
+      else drawBird(o);
+    }
+
+    // kangaroo
+    if (state === 'ready') {
+      const hop = Math.abs(Math.sin(idleT * 3)) * 9;
+      drawKangaroo(KX, GROUND_Y - hop, { y: hop, vy: 0, grounded: true, duck: false, phase: k.phase });
+    } else {
+      drawKangaroo(KX, GROUND_Y - k.y, k);
+    }
+
+    // HUD
+    ctx.font = 'bold 16px "Courier New", ui-monospace, monospace';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = rgb(ink);
+    const flashHidden = flashTimer > 0 && Math.floor(flashTimer * 12) % 2 === 0;
+    const scoreText = flashHidden ? '     ' : pad(score, 5);
+    ctx.fillText(`HI ${pad(high, 5)}   ${scoreText}`, W - 24, 36);
+
+    // overlays
+    ctx.textAlign = 'center';
+    ctx.fillStyle = rgb(ink);
+
+    if (state === 'ready') {
+      ctx.font = 'bold 42px "Courier New", ui-monospace, monospace';
+      ctx.fillText('KANGAROO RUN', W / 2, 112);
+      ctx.font = 'bold 15px "Courier New", ui-monospace, monospace';
+      const pulse = 0.55 + 0.45 * Math.sin(time * 4);
+      ctx.globalAlpha = pulse;
+      ctx.fillText('Press SPACE or tap to start', W / 2, 142);
+      ctx.globalAlpha = 1;
+      ctx.font = '13px "Courier New", ui-monospace, monospace';
+      ctx.globalAlpha = 0.75;
+      ctx.fillText('Jump the cacti  ·  Duck the cockatoos', W / 2, 166);
+      ctx.globalAlpha = 1;
+    } else if (state === 'paused') {
+      ctx.fillStyle = rgb(skyTop, 0.35);
+      ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = rgb(ink);
+      ctx.font = 'bold 34px "Courier New", ui-monospace, monospace';
+      ctx.fillText('PAUSED', W / 2, 135);
+      ctx.font = 'bold 14px "Courier New", ui-monospace, monospace';
+      ctx.fillText('Press P to resume', W / 2, 162);
+    } else if (state === 'over') {
+      ctx.font = 'bold 34px "Courier New", ui-monospace, monospace';
+      ctx.fillText('GAME OVER', W / 2, 104);
+      if (newBest) {
+        ctx.font = 'bold 15px "Courier New", ui-monospace, monospace';
+        ctx.fillStyle = isDark ? '#ffd27a' : '#c8743a';
+        ctx.fillText('★ NEW BEST ★', W / 2, 128);
+        ctx.fillStyle = rgb(ink);
+      }
+      ctx.font = 'bold 14px "Courier New", ui-monospace, monospace';
+      const pulse = 0.55 + 0.45 * Math.sin(time * 4);
+      ctx.globalAlpha = overCooldown > 0 ? 0.4 : pulse;
+      ctx.fillText('Press SPACE or tap to restart', W / 2, 156);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  // ---------------------------------------------------------------- main loop
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  // ---------------------------------------------------------------- input: keyboard
+  const JUMP_KEYS = ['Space', 'ArrowUp', 'KeyW', 'Enter'];
+  const HANDLED = new Set(['Space', 'ArrowUp', 'KeyW', 'Enter', 'ArrowDown', 'KeyS', 'KeyP', 'Escape', 'KeyM', 'KeyR']);
+
+  window.addEventListener('keydown', (e) => {
+    const c = e.code;
+    if (!HANDLED.has(c)) return;
+    e.preventDefault();
+
+    if (JUMP_KEYS.includes(c)) {
+      if (e.repeat) return;
+      pressJump();
+      return;
+    }
+    if (c === 'ArrowDown' || c === 'KeyS') {
+      duckInput = true;
+      return;
+    }
+    if (e.repeat) return;
+    if (c === 'KeyP' || c === 'Escape') togglePause();
+    else if (c === 'KeyM') toggleMute();
+    else if (c === 'KeyR') { if (state !== 'ready') startGame(); }
+  });
+
+  window.addEventListener('keyup', (e) => {
+    const c = e.code;
+    if (JUMP_KEYS.includes(c)) releaseJump();
+    if (c === 'ArrowDown' || c === 'KeyS') duckInput = false;
+  });
+
+  // ---------------------------------------------------------------- input: pointer / touch
+  canvas.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    pressJump();
+  });
+  window.addEventListener('pointerup', () => releaseJump());
+  window.addEventListener('pointercancel', () => releaseJump());
+  window.addEventListener('blur', () => {
+    jumpHeld = false;
+    duckInput = false;
+    if (state === 'running') state = 'paused';
+  });
+
+  const btnJump = document.getElementById('btnJump');
+  const btnDuck = document.getElementById('btnDuck');
+  const btnSound = document.getElementById('btnSound');
+
+  btnJump.addEventListener('pointerdown', (e) => { e.preventDefault(); pressJump(); });
+  btnJump.addEventListener('pointerup', (e) => { e.preventDefault(); releaseJump(); });
+  btnJump.addEventListener('pointercancel', () => releaseJump());
+  btnJump.addEventListener('pointerleave', () => releaseJump());
+
+  btnDuck.addEventListener('pointerdown', (e) => { e.preventDefault(); audioUnlock(); duckInput = true; });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev =>
+    btnDuck.addEventListener(ev, (e) => { if (e) e.preventDefault(); duckInput = false; })
+  );
+
+  function toggleMute() {
+    muted = !muted;
+    btnSound.textContent = muted ? '🔇 Sound: Off' : '🔊 Sound: On';
+  }
+  btnSound.addEventListener('click', () => { toggleMute(); btnSound.blur(); });
+})();
+</script>
+</body>
+</html>
